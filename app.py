@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """WA Campaigns: official WhatsApp Business Cloud API campaign manager. Python 3.8+, no dependencies."""
-import os, json, sqlite3, threading, time, random, re, base64, html, urllib.request, urllib.parse, urllib.error
+import os, json, hashlib, sqlite3, threading, time, random, re, base64, html, urllib.request, urllib.parse, urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from datetime import datetime
 
@@ -12,6 +12,8 @@ PASSWORD = os.environ.get("APP_PASSWORD", "admin")
 API = "https://graph.facebook.com/v20.0/%s/messages"
 STOP_WORDS = {"stop", "unsubscribe", "ايقاف", "إيقاف", "الغاء", "إلغاء", "الغاء الاشتراك", "إلغاء الاشتراك", "توقف"}
 lock = threading.Lock()
+SESS = hashlib.sha256((PASSWORD + "|wa").encode()).hexdigest()
+LOGIN = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><body style="font-family:system-ui;direction:rtl;background:#f4f6f8;display:flex;justify-content:center;padding-top:80px"><form method=post action=/login style="background:#fff;padding:24px;border-radius:10px;box-shadow:0 1px 4px #0003;width:300px"><h3>حملات واتساب</h3>%s<input name=password type=password placeholder="كلمة السر" autocapitalize=off autocorrect=off style="width:100%%;padding:10px;margin:8px 0;box-sizing:border-box"><button style="width:100%%;padding:10px;background:#128c7e;color:#fff;border:0;border-radius:6px">دخول</button></form>"""
 
 def db():
     c = sqlite3.connect(DB, timeout=30); c.row_factory = sqlite3.Row; return c
@@ -139,9 +141,10 @@ class H(BaseHTTPRequestHandler):
     def out(self, b, code=200, ct="text/html; charset=utf-8"):
         self.send_response(code); self.send_header("Content-Type", ct); self.end_headers(); self.wfile.write(b)
     def auth(self):
+        if ("s=" + SESS) in self.headers.get("Cookie", ""): return True
         a = self.headers.get("Authorization", "")
         if a.startswith("Basic ") and base64.b64decode(a[6:]).decode().split(":", 1)[-1] == PASSWORD: return True
-        self.send_response(401); self.send_header("WWW-Authenticate", 'Basic realm="campaigns"'); self.end_headers(); return False
+        self.redir("/login"); return False
     def form(self):
         n = int(self.headers.get("Content-Length", 0))
         return {k: v[0] for k, v in urllib.parse.parse_qs(self.rfile.read(n).decode()).items()}
@@ -152,6 +155,7 @@ class H(BaseHTTPRequestHandler):
             q = urllib.parse.parse_qs(u.query)
             if q.get("hub.verify_token", [""])[0] == VERIFY: return self.out(q.get("hub.challenge", [""])[0].encode(), ct="text/plain")
             return self.out(b"forbidden", 403)
+        if u.path == "/login": return self.out((LOGIN % "").encode())
         if not self.auth(): return
         p = {"/": home, "/contacts": contacts_page, "/new": new_page, "/replies": replies_page}.get(u.path)
         self.out(p()) if p else self.out(b"404", 404)
@@ -173,6 +177,12 @@ class H(BaseHTTPRequestHandler):
                             if st in ("delivered", "read", "failed"):
                                 c.execute("UPDATE messages SET status=? WHERE wa_id=? AND NOT (status='read' AND ?='delivered')", (st, s.get("id"), st))
             return self.out(b"ok", ct="text/plain")
+        if self.path == "/login":
+            f = self.form()
+            if f.get("password", "").strip().lower() == PASSWORD.lower():
+                self.send_response(303); self.send_header("Set-Cookie", "s=%s; Path=/; Max-Age=2592000; HttpOnly" % SESS)
+                self.send_header("Location", "/"); self.end_headers(); return
+            return self.out((LOGIN % "<p style=color:#c0392b>كلمة السر غلط</p>").encode())
         if not self.auth(): return
         f = self.form()
         if self.path == "/contacts":
